@@ -51,6 +51,10 @@ The default cluster is `sprawl-pilot-aks` in `eastus2`, with one
 `Standard_D2as_v5` node and AKS's free control-plane tier. Override any default
 with the `SPRAWL_*` variables declared at the top of the script.
 
+The cert-manager upgrade intentionally uses Helm's client-side update mode.
+AKS adds an admission-managed selector to its webhook configuration; this
+avoids a Helm 4 server-side ownership conflict on repeat bootstrap runs.
+
 ## Routine operations
 
 Run the upstream sync immediately:

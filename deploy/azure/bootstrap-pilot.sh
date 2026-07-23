@@ -123,6 +123,7 @@ helm upgrade --install cert-manager jetstack/cert-manager \
   --create-namespace \
   --wait \
   --timeout 10m \
+  --server-side=false \
   --set crds.enabled=true
 
 kubectl apply -f - <<EOF
