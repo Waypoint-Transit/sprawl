@@ -1,0 +1,33 @@
+name: Codex review tooling tests
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/codex-code-review.yml"
+      - ".github/workflows/codex-reviewer.yml"
+      - ".github/workflows/codex-review-tests.yml"
+      - "scripts/review/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/codex-code-review.yml"
+      - ".github/workflows/codex-reviewer.yml"
+      - ".github/workflows/codex-review-tests.yml"
+      - "scripts/review/**"
+
+permissions:
+  contents: read
+
+jobs:
+  renderer:
+    name: Review renderer contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+
+      - name: Run renderer tests
+        run: node --test scripts/review/render-codex-review.test.mjs
