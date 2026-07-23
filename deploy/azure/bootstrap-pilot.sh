@@ -25,6 +25,11 @@ done
 subscription_id="$(az account show --query id --output tsv)"
 tenant_id="$(az account show --query tenantId --output tsv)"
 subscription_fragment="${subscription_id%%-*}"
+repository_owner="${REPOSITORY%%/*}"
+repository_name="${REPOSITORY#*/}"
+repository_owner_id="$(gh api "orgs/${repository_owner}" --jq .id)"
+repository_id="$(gh api "repos/${REPOSITORY}" --jq .id)"
+oidc_subject="repo:${repository_owner}@${repository_owner_id}/${repository_name}@${repository_id}:ref:refs/heads/main"
 readonly ACR_NAME="${SPRAWL_ACR_NAME:-sprawl${subscription_fragment}acr}"
 dns_label="${SPRAWL_AZURE_DNS_LABEL:-sprawl-waypoint-${subscription_fragment}}"
 relay_url="wss://${dns_label}.${LOCATION}.cloudapp.azure.com"
@@ -175,27 +180,37 @@ if [[ -z "${service_principal_object_id}" ]]; then
 fi
 
 credential_name="github-main"
-existing_credential="$(
+existing_credential_subject="$(
   az ad app federated-credential list \
     --id "${app_object_id}" \
-    --query "[?name=='${credential_name}'].name | [0]" \
+    --query "[?name=='${credential_name}'].subject | [0]" \
     --output tsv
 )"
-if [[ -z "${existing_credential}" ]]; then
-  credential="$(
-    jq -n \
+credential="$(
+  jq -n \
+    --arg subject "${oidc_subject}" \
+    '{
+      issuer: "https://token.actions.githubusercontent.com",
+      subject: $subject,
+      audiences: ["api://AzureADTokenExchange"],
+      description: "Sprawl builds and deployments from the main branch"
+    }'
+)"
+if [[ -z "${existing_credential_subject}" ]]; then
+  create_credential="$(
+    jq \
       --arg name "${credential_name}" \
-      --arg subject "repo:${REPOSITORY}:ref:refs/heads/main" \
-      '{
-        name: $name,
-        issuer: "https://token.actions.githubusercontent.com",
-        subject: $subject,
-        audiences: ["api://AzureADTokenExchange"],
-        description: "Sprawl deployments from the main branch"
-      }'
+      '. + {name: $name}' \
+      <<<"${credential}"
   )"
   az ad app federated-credential create \
     --id "${app_object_id}" \
+    --parameters "${create_credential}" \
+    --output none
+elif [[ "${existing_credential_subject}" != "${oidc_subject}" ]]; then
+  az ad app federated-credential update \
+    --id "${app_object_id}" \
+    --federated-credential-id "${credential_name}" \
     --parameters "${credential}" \
     --output none
 fi

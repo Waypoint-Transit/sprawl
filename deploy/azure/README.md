@@ -36,7 +36,9 @@ The bootstrap sets these Actions variables:
 - `SPRAWL_OWNER_PUBKEY`
 
 No Azure client secret is created. GitHub obtains a short-lived Azure token
-through OIDC for runs on `main`.
+through OIDC for runs on `main`. The federated subject includes Waypoint's
+immutable organization and repository IDs, matching the organization's
+customized GitHub OIDC claims even if either display name changes.
 
 Run the bootstrap from the repository root:
 
