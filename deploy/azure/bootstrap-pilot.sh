@@ -38,6 +38,20 @@ if [[ ! "${SPRAWL_OWNER_PUBKEY}" =~ ^[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
+for provider in Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.Storage; do
+  registration_state="$(
+    az provider show \
+      --namespace "${provider}" \
+      --query registrationState \
+      --output tsv
+  )"
+  if [[ "${registration_state}" != "Registered" ]]; then
+    az provider register \
+      --namespace "${provider}" \
+      --wait
+  fi
+done
+
 az group create \
   --name "${RESOURCE_GROUP}" \
   --location "${LOCATION}" \
