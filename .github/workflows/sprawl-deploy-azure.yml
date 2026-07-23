@@ -1,0 +1,148 @@
+name: Sprawl - Deploy Azure
+
+on:
+  workflow_run:
+    workflows: ["Docker image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Existing image tag to deploy (defaults to sha-<current commit>)"
+        required: false
+        type: string
+
+concurrency:
+  group: sprawl-azure-pilot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Deploy immutable image to AKS
+    if: >-
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.workflow_run.conclusion == 'success') &&
+      vars.AZURE_CLIENT_ID != '' &&
+      vars.AZURE_TENANT_ID != '' &&
+      vars.AZURE_SUBSCRIPTION_ID != '' &&
+      vars.SPRAWL_AKS_RESOURCE_GROUP != '' &&
+      vars.SPRAWL_AKS_CLUSTER_NAME != '' &&
+      vars.SPRAWL_RELAY_URL != '' &&
+      vars.SPRAWL_OWNER_PUBKEY != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Select source revision
+        id: source
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          MANUAL_SHA: ${{ github.sha }}
+          REQUESTED_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${EVENT_NAME}" == "workflow_run" ]]; then
+            source_sha="${WORKFLOW_RUN_SHA}"
+          else
+            source_sha="${MANUAL_SHA}"
+          fi
+
+          image_tag="${REQUESTED_TAG:-sha-${source_sha:0:7}}"
+          {
+            echo "sha=${source_sha}"
+            echo "image_tag=${image_tag}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Check out the deployed revision
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
+
+      - name: Log in to Azure with GitHub OIDC
+        uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5 # v2.3.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@829323503d1be3d00ca8346e5391ca0b07a9ab0d # v5.1.0
+
+      - name: Install Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+
+      - name: Connect to AKS
+        uses: azure/aks-set-context@60623acbdcbbdcf799ad50a1adf8703874339f8b # v5.0.0
+        with:
+          resource-group: ${{ vars.SPRAWL_AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ vars.SPRAWL_AKS_CLUSTER_NAME }}
+          admin: "true"
+
+      - name: Deploy with Helm
+        env:
+          IMAGE_REPOSITORY: ${{ vars.GHCR_IMAGE }}
+          IMAGE_TAG: ${{ steps.source.outputs.image_tag }}
+          OWNER_PUBKEY: ${{ vars.SPRAWL_OWNER_PUBKEY }}
+          RELAY_URL: ${{ vars.SPRAWL_RELAY_URL }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "${OWNER_PUBKEY}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "SPRAWL_OWNER_PUBKEY must be 64 lowercase hex characters." >&2
+            exit 1
+          fi
+          if [[ ! "${RELAY_URL}" =~ ^wss:// ]]; then
+            echo "SPRAWL_RELAY_URL must begin with wss://." >&2
+            exit 1
+          fi
+          if [[ -z "${IMAGE_REPOSITORY}" ]]; then
+            echo "GHCR_IMAGE is not configured." >&2
+            exit 1
+          fi
+
+          relay_host="${RELAY_URL#wss://}"
+          relay_host="${relay_host%%/*}"
+
+          helm dependency build deploy/charts/buzz
+          helm upgrade --install sprawl deploy/charts/buzz \
+            --namespace sprawl \
+            --create-namespace \
+            --atomic \
+            --wait \
+            --timeout 15m \
+            --values deploy/azure/pilot-values.yaml \
+            --set-string "image.repository=${IMAGE_REPOSITORY}" \
+            --set-string "image.tag=${IMAGE_TAG}" \
+            --set-string "relayUrl=${RELAY_URL}" \
+            --set-string "ownerPubkey=${OWNER_PUBKEY}" \
+            --set-string "ingress.hosts[0].host=${relay_host}" \
+            --set-string "ingress.tls[0].hosts[0]=${relay_host}"
+
+      - name: Verify the rollout
+        env:
+          RELAY_URL: ${{ vars.SPRAWL_RELAY_URL }}
+        run: |
+          set -euo pipefail
+
+          kubectl rollout status deployment/sprawl-buzz \
+            --namespace sprawl \
+            --timeout=5m
+
+          health_url="https://${RELAY_URL#wss://}/_readiness"
+          for attempt in {1..12}; do
+            if curl --fail --silent --show-error "${health_url}" >/dev/null; then
+              exit 0
+            fi
+            if [[ "${attempt}" -eq 12 ]]; then
+              echo "Public readiness check failed: ${health_url}" >&2
+              exit 1
+            fi
+            sleep 10
+          done

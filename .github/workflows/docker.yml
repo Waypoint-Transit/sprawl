@@ -39,6 +39,11 @@ on:
   push:
     branches: [main]
     tags: ["relay-v[0-9]*"]
+  # The fork-sync workflow uses GITHUB_TOKEN, so its update cannot trigger a
+  # second workflow through the normal push event. It sends this explicit
+  # dispatch after a successful upstream merge instead.
+  repository_dispatch:
+    types: [sprawl-upstream-synced]
   pull_request:
     paths:
       - "Dockerfile"
