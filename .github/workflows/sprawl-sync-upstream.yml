@@ -95,7 +95,6 @@ jobs:
 
           gh issue list \
             --repo "${REPOSITORY}" \
-            --label upstream-sync \
             --state open \
             --search '"Automated upstream sync is blocked" in:title' \
             --json number \
