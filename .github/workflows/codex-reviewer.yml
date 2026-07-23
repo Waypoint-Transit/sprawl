@@ -19,6 +19,13 @@ on:
         description: PR head commit SHA
         required: true
         type: string
+    secrets:
+      AZURE_OPENAI_API_KEY:
+        description: Azure OpenAI API key
+        required: true
+      AZURE_OPENAI_RESPONSES_ENDPOINT:
+        description: Full Azure Responses API endpoint
+        required: true
     outputs:
       review:
         description: Specialist review markdown
