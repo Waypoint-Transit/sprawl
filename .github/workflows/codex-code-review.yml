@@ -278,6 +278,9 @@ jobs:
     name: Correctness reviewer
     needs: [context, prepare]
     uses: ./.github/workflows/codex-reviewer.yml
+    secrets:
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_RESPONSES_ENDPOINT: ${{ secrets.AZURE_OPENAI_RESPONSES_ENDPOINT }}
     with:
       reviewer_name: Correctness and regressions
       head_repo: ${{ needs.context.outputs.head_repo }}
@@ -294,6 +297,9 @@ jobs:
     name: Security reviewer
     needs: [context, prepare]
     uses: ./.github/workflows/codex-reviewer.yml
+    secrets:
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_RESPONSES_ENDPOINT: ${{ secrets.AZURE_OPENAI_RESPONSES_ENDPOINT }}
     with:
       reviewer_name: Security and trust boundaries
       head_repo: ${{ needs.context.outputs.head_repo }}
@@ -310,6 +316,9 @@ jobs:
     name: Reliability reviewer
     needs: [context, prepare]
     uses: ./.github/workflows/codex-reviewer.yml
+    secrets:
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_RESPONSES_ENDPOINT: ${{ secrets.AZURE_OPENAI_RESPONSES_ENDPOINT }}
     with:
       reviewer_name: Reliability, data integrity, and operations
       head_repo: ${{ needs.context.outputs.head_repo }}
@@ -326,6 +335,9 @@ jobs:
     name: Code health reviewer
     needs: [context, prepare]
     uses: ./.github/workflows/codex-reviewer.yml
+    secrets:
+      AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+      AZURE_OPENAI_RESPONSES_ENDPOINT: ${{ secrets.AZURE_OPENAI_RESPONSES_ENDPOINT }}
     with:
       reviewer_name: Code health and test risk
       head_repo: ${{ needs.context.outputs.head_repo }}
