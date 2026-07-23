@@ -1,0 +1,70 @@
+# Consolidated Codex review
+
+Sprawl carries a genericized version of Waypoint Chat's consolidated review
+system. It runs four specialist reviews in parallel, consolidates their evidence
+into one structured result, posts a readable PR summary plus bounded inline
+comments, assigns a `codex-merge-safety: <1-5>` label, and publishes the
+`Codex Merge Safety Gate` commit status.
+
+## Reviewer tracks
+
+1. Correctness and regressions
+2. Security and trust boundaries
+3. Reliability, data integrity, and operations
+4. Code health and test risk
+
+The prompts are specific to Buzz's Rust/Nostr architecture and the Sprawl
+deployment surface: NIP authorization, community isolation, Postgres/Redis/S3,
+WebSockets, git hosting, Helm, Kubernetes, and Azure. Waypoint-only React,
+Supabase, Linear, Cursor, and autofix behavior is intentionally excluded.
+
+## GitHub configuration
+
+Required repository secrets:
+
+- `AZURE_OPENAI_API_KEY`
+- `AZURE_OPENAI_RESPONSES_ENDPOINT`
+
+Required repository variable:
+
+- `AZURE_OPENAI_CODEX_DEPLOYMENT`
+
+The Azure endpoint must include the full `/openai/v1/responses` suffix. The
+deployment variable is the Azure deployment name, not necessarily the public
+model label.
+
+## Trigger and trust policy
+
+Ready same-repository PRs are reviewed on open, reopen, and synchronize.
+External fork PRs are skipped because Actions does not expose the Azure secret
+to untrusted forks. Draft PRs can be reviewed manually from the Actions UI with
+their PR number.
+
+Each specialist runs with:
+
+- the API key isolated behind `openai/codex-action`
+- sudo removed
+- Codex's read-only permission profile
+- no direct network access
+- a same-repository/write-access trigger requirement
+
+Specialist output moves between jobs as text. The final publishing job checks
+out its renderer from the PR's trusted base SHA, so reviewed code is never
+executed with PR-write permissions.
+
+## Merge gate
+
+The gate fails only when the consolidated structured payload contains at least
+one blocker. A maintainer can apply the `codex-review-override` label when a
+finding is demonstrably irrelevant. The workflow publishes success for the
+current head SHA and immediately removes the label, making the override
+one-shot; a new commit requires another review or override.
+
+If branch protection is enabled, require `Codex Merge Safety Gate`, not the
+entire workflow. This lets a valid one-shot override replace a failed status.
+
+## Local validation
+
+```sh
+node --test scripts/review/render-codex-review.test.mjs
+```
