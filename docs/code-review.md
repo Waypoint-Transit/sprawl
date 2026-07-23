@@ -36,9 +36,12 @@ model label.
 ## Trigger and trust policy
 
 Ready same-repository PRs are reviewed on open, reopen, and synchronize.
-External fork PRs are skipped because Actions does not expose the Azure secret
-to untrusted forks. Draft PRs can be reviewed manually from the Actions UI with
-their PR number.
+The secret-bearing workflow uses `pull_request_target`, so GitHub loads it and
+the reusable reviewer only from the trusted base revision. The reviewed head is
+checked out explicitly as read-only data. External fork PRs receive a successful
+"automated secret-bearing review safely skipped" terminal status and remain
+subject to normal human review requirements. Draft PRs can be reviewed manually
+from the Actions UI with their PR number.
 
 Each specialist runs with:
 
@@ -47,10 +50,14 @@ Each specialist runs with:
 - Codex's read-only permission profile
 - no direct network access
 - a same-repository/write-access trigger requirement
+- a dedicated `codex-review` GitHub Environment containing only the two Azure
+  review credentials
 
 Specialist output moves between jobs as text. The final publishing job checks
 out its renderer from the PR's trusted base SHA, so reviewed code is never
-executed with PR-write permissions.
+executed with PR-write permissions. An always-running trusted finalizer publishes
+an overridable failure status if preparation, Azure, consolidation, rendering,
+or publication fails before the normal terminal status is written.
 
 ## Merge gate
 

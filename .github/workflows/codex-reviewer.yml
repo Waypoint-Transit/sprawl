@@ -23,12 +23,6 @@ on:
       review:
         description: Specialist review markdown
         value: ${{ jobs.review.outputs.review }}
-    secrets:
-      AZURE_OPENAI_API_KEY:
-        required: true
-      AZURE_OPENAI_RESPONSES_ENDPOINT:
-        required: true
-
 permissions:
   contents: read
 
@@ -36,6 +30,7 @@ jobs:
   review:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    environment: codex-review
     outputs:
       review: ${{ steps.codex.outputs.final-message }}
 

@@ -1,7 +1,10 @@
 name: Codex Consolidated PR Review
 
 on:
-  pull_request:
+  # This must remain pull_request_target. The workflow and reusable reviewer
+  # are loaded from the trusted base revision while reviewed source is checked
+  # out explicitly with read-only Codex permissions.
+  pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_dispatch:
     inputs:
@@ -39,6 +42,7 @@ jobs:
       head_repo: ${{ steps.context.outputs.head_repo }}
       base_ref: ${{ steps.context.outputs.base_ref }}
       base_sha: ${{ steps.context.outputs.base_sha }}
+      external_fork: ${{ steps.context.outputs.external_fork }}
     steps:
       - name: Resolve PR and deduplicate
         id: context
@@ -69,11 +73,15 @@ jobs:
 
           eligible=true
           override=false
+          external_fork=false
 
-          if [[ "${state}" != "open" || "${head_repo}" != "${REPOSITORY}" ]]; then
+          if [[ "${state}" != "open" ]]; then
             eligible=false
           elif [[ "${EVENT_NAME}" != "workflow_dispatch" && "${draft}" == "true" ]]; then
             eligible=false
+          elif [[ "${head_repo}" != "${REPOSITORY}" ]]; then
+            eligible=false
+            external_fork=true
           elif [[ "${EVENT_ACTION}" == "labeled" && "${EVENT_LABEL}" == "${OVERRIDE_LABEL}" ]]; then
             eligible=false
             override=true
@@ -90,11 +98,12 @@ jobs:
                 wc -l |
                 tr -d ' '
             )"
-            terminal_status="$(
-              gh api "repos/${REPOSITORY}/commits/${head_sha}/status" \
-                --jq '[.statuses[] | select(.context == "Codex Merge Safety Gate" and (.state == "success" or .state == "failure"))] | length'
-            )"
-            if [[ "${reviewed}" -gt 0 && "${terminal_status}" -gt 0 ]]; then
+            mapfile -t terminal_status < <(
+              gh api --paginate \
+                "repos/${REPOSITORY}/commits/${head_sha}/statuses?per_page=100" \
+                --jq '.[] | select(.context == "Codex Merge Safety Gate" and (.state == "success" or .state == "failure")) | .state'
+            )
+            if [[ "${reviewed}" -gt 0 && "${#terminal_status[@]}" -gt 0 ]]; then
               eligible=false
             fi
           fi
@@ -107,7 +116,30 @@ jobs:
             echo "head_repo=${head_repo}"
             echo "base_ref=${base_ref}"
             echo "base_sha=${base_sha}"
+            echo "external_fork=${external_fork}"
           } >> "${GITHUB_OUTPUT}"
+
+  external-fork:
+    name: Publish safe external-fork disposition
+    if: needs.context.outputs.external_fork == 'true'
+    needs: context
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Mark automated secret-bearing review as safely skipped
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.context.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+
+          gh api "repos/${REPOSITORY}/statuses/${HEAD_SHA}" \
+            --method POST \
+            -f state=success \
+            -f context="Codex Merge Safety Gate" \
+            -f description="External fork: automated secret-bearing review safely skipped" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
   override:
     name: Apply one-shot merge-safety override
@@ -139,10 +171,12 @@ jobs:
             exit 1
           fi
 
-          current_state="$(
-            gh api "repos/${REPOSITORY}/commits/${HEAD_SHA}/status" \
-              --jq '[.statuses[] | select(.context == "Codex Merge Safety Gate")][0].state // ""'
-          )"
+          mapfile -t matching_states < <(
+            gh api --paginate \
+              "repos/${REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
+              --jq '.[] | select(.context == "Codex Merge Safety Gate") | .state'
+          )
+          current_state="${matching_states[0]:-}"
           if [[ "${current_state}" != "failure" ]]; then
             gh api "repos/${REPOSITORY}/issues/${PR_NUMBER}/labels/${OVERRIDE_LABEL}" \
               --method DELETE >/dev/null
@@ -255,7 +289,6 @@ jobs:
         Trace the full changed path before reporting. Pay special attention to
         channel `h` scoping, event-kind invariants, thread counters, and
         multi-community isolation.
-    secrets: inherit
 
   security:
     name: Security reviewer
@@ -272,7 +305,6 @@ jobs:
         SQL injection, path traversal, and unsafe defaults. Trace the exact
         attacker-controlled input to the protected resource. Do not report
         theoretical risks without a reachable path.
-    secrets: inherit
 
   reliability:
     name: Reliability reviewer
@@ -289,7 +321,6 @@ jobs:
         upgrade safety, Azure identity and secret handling, backup/restore
         assumptions, and failure behavior during partial outages. Quantify
         scaling or availability impact when relevant.
-    secrets: inherit
 
   code_health:
     name: Code health reviewer
@@ -306,7 +337,6 @@ jobs:
         integration, interoperability, Helm, desktop, web, and mobile tests
         before suggesting coverage. Recommend at most four high-value tests.
         Pure style preferences and broad test wish lists are out of scope.
-    secrets: inherit
 
   consolidate:
     name: Consolidate specialist reviews
@@ -319,6 +349,7 @@ jobs:
       - code_health
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    environment: codex-review
     outputs:
       review_json: ${{ steps.codex.outputs.final-message }}
     steps:
@@ -531,11 +562,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          existing="$(
-            gh api "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" \
-              --jq '.[] | select((.body // "") | contains("<!-- codex-consolidated-review -->")) | .id' |
-              head -n 1
-          )"
+          mapfile -t existing_comments < <(
+            gh api --paginate \
+              "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" \
+              --jq '.[] | select((.body // "") | contains("<!-- codex-consolidated-review -->")) | .id'
+          )
+          existing="${existing_comments[0]:-}"
           jq -n --rawfile body consolidated-review.md '{body: $body}' > comment.json
 
           if [[ -n "${existing}" ]]; then
@@ -633,3 +665,42 @@ jobs:
         run: |
           echo "::error::Codex found a merge-blocking issue. A maintainer may apply the one-shot codex-review-override label when the finding is not relevant."
           exit 1
+
+  finalize:
+    name: Ensure terminal merge-safety status
+    if: ${{ always() && needs.context.outputs.eligible == 'true' }}
+    needs:
+      - context
+      - prepare
+      - correctness
+      - security
+      - reliability
+      - code_health
+      - consolidate
+      - publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail closed when the review pipeline did not publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.context.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+
+          mapfile -t matching_states < <(
+            gh api --paginate \
+              "repos/${REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
+              --jq '.[] | select(.context == "Codex Merge Safety Gate" and (.state == "success" or .state == "failure")) | .state'
+          )
+          if [[ "${#matching_states[@]}" -gt 0 ]]; then
+            exit 0
+          fi
+
+          gh api "repos/${REPOSITORY}/statuses/${HEAD_SHA}" \
+            --method POST \
+            -f state=failure \
+            -f context="Codex Merge Safety Gate" \
+            -f description="Automated Codex review did not complete; maintainer override is available" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
