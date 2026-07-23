@@ -52,11 +52,13 @@ for provider in Microsoft.ContainerService Microsoft.Compute Microsoft.Network M
   fi
 done
 
-az group create \
-  --name "${RESOURCE_GROUP}" \
-  --location "${LOCATION}" \
-  --tags application=sprawl environment=pilot managed-by=azure-cli \
-  --output none
+if ! az group show --name "${RESOURCE_GROUP}" >/dev/null 2>&1; then
+  az group create \
+    --name "${RESOURCE_GROUP}" \
+    --location "${LOCATION}" \
+    --tags application=sprawl environment=pilot managed-by=azure-cli \
+    --output none
+fi
 
 if ! az aks show --resource-group "${RESOURCE_GROUP}" --name "${CLUSTER_NAME}" >/dev/null 2>&1; then
   az aks create \
