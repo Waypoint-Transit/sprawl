@@ -1,0 +1,53 @@
+# Cost-conscious Azure pilot profile.
+#
+# PostgreSQL, Redis, and MinIO run inside AKS as single replicas. This is
+# intentionally not the production HA profile. Persistent disks retain state
+# across pod restarts, but the pilot still has single-service failure domains.
+quickstart: true
+replicaCount: 1
+
+image:
+  pullPolicy: IfNotPresent
+
+postgresql:
+  enabled: true
+  persistence:
+    enabled: true
+    size: 16Gi
+
+redis:
+  enabled: true
+  persistence:
+    enabled: true
+    size: 8Gi
+
+minio:
+  enabled: true
+  persistence:
+    enabled: true
+    size: 16Gi
+
+persistence:
+  git:
+    enabled: true
+    size: 16Gi
+
+podDisruptionBudget:
+  enabled: false
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-production
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  hosts:
+    - host: replaced-by-deploy-workflow
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: sprawl-relay-tls
+      hosts:
+        - replaced-by-deploy-workflow

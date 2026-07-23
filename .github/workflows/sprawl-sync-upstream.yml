@@ -1,0 +1,129 @@
+name: Sprawl - Sync upstream
+
+on:
+  schedule:
+    # Daily at 08:17 UTC. The odd minute avoids the busiest scheduler boundary.
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sprawl-upstream-sync
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    name: Merge block/buzz into main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Sync the fork
+        id: sync
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          before="$(gh api "repos/${REPOSITORY}/commits/main" --jq .sha)"
+          gh api \
+            --method POST \
+            "repos/${REPOSITORY}/merge-upstream" \
+            -f branch=main
+          after="$(gh api "repos/${REPOSITORY}/commits/main" --jq .sha)"
+
+          {
+            echo "before=${before}"
+            echo "after=${after}"
+            if [[ "${before}" == "${after}" ]]; then
+              echo "changed=false"
+            else
+              echo "changed=true"
+            fi
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Open an issue if upstream cannot be merged
+        if: steps.sync.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          gh label create upstream-sync \
+            --repo "${REPOSITORY}" \
+            --color "B60205" \
+            --description "The automated upstream merge needs attention" \
+            --force
+
+          existing="$(
+            gh issue list \
+              --repo "${REPOSITORY}" \
+              --label upstream-sync \
+              --state open \
+              --search '"Automated upstream sync is blocked" in:title' \
+              --json number \
+              --jq '.[0].number // empty'
+          )"
+
+          if [[ -z "${existing}" ]]; then
+            gh issue create \
+              --repo "${REPOSITORY}" \
+              --title "Automated upstream sync is blocked" \
+              --label upstream-sync \
+              --body "The daily merge from \`block/buzz:main\` could not be completed automatically. No Sprawl commits were discarded. Resolve the conflict on a branch, merge it into \`main\`, and rerun the workflow: ${RUN_URL}"
+          else
+            gh issue comment "${existing}" \
+              --repo "${REPOSITORY}" \
+              --body "Upstream is still blocked. Latest failed run: ${RUN_URL}"
+          fi
+
+      - name: Close a resolved sync issue
+        if: steps.sync.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          gh issue list \
+            --repo "${REPOSITORY}" \
+            --label upstream-sync \
+            --state open \
+            --search '"Automated upstream sync is blocked" in:title' \
+            --json number \
+            --jq '.[].number' |
+          while read -r issue; do
+            [[ -n "${issue}" ]] &&
+              gh issue close "${issue}" \
+                --repo "${REPOSITORY}" \
+                --comment "The automated upstream merge is healthy again."
+          done
+
+      - name: Trigger the image build
+        if: steps.sync.outcome == 'success' && steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BEFORE: ${{ steps.sync.outputs.before }}
+          AFTER: ${{ steps.sync.outputs.after }}
+        run: |
+          set -euo pipefail
+
+          gh api \
+            --method POST \
+            "repos/${REPOSITORY}/dispatches" \
+            -f event_type=sprawl-upstream-synced \
+            -f "client_payload[before]=${BEFORE}" \
+            -f "client_payload[after]=${AFTER}"
+
+      - name: Fail after recording the conflict
+        if: steps.sync.outcome == 'failure'
+        run: exit 1
