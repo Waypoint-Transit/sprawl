@@ -6,7 +6,7 @@ set -euo pipefail
 # README.md before treating this environment as production.
 
 readonly REPOSITORY="${SPRAWL_GITHUB_REPOSITORY:-Waypoint-Transit/sprawl}"
-readonly LOCATION="${SPRAWL_AZURE_LOCATION:-westus2}"
+readonly LOCATION="${SPRAWL_AZURE_LOCATION:-eastus2}"
 readonly RESOURCE_GROUP="${SPRAWL_AZURE_RESOURCE_GROUP:-sprawl-pilot-rg}"
 readonly CLUSTER_NAME="${SPRAWL_AKS_CLUSTER_NAME:-sprawl-pilot-aks}"
 readonly NODE_SIZE="${SPRAWL_AKS_NODE_SIZE:-Standard_D2as_v5}"
@@ -38,11 +38,27 @@ if [[ ! "${SPRAWL_OWNER_PUBKEY}" =~ ^[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
-az group create \
-  --name "${RESOURCE_GROUP}" \
-  --location "${LOCATION}" \
-  --tags application=sprawl environment=pilot managed-by=azure-cli \
-  --output none
+for provider in Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.Storage; do
+  registration_state="$(
+    az provider show \
+      --namespace "${provider}" \
+      --query registrationState \
+      --output tsv
+  )"
+  if [[ "${registration_state}" != "Registered" ]]; then
+    az provider register \
+      --namespace "${provider}" \
+      --wait
+  fi
+done
+
+if ! az group show --name "${RESOURCE_GROUP}" >/dev/null 2>&1; then
+  az group create \
+    --name "${RESOURCE_GROUP}" \
+    --location "${LOCATION}" \
+    --tags application=sprawl environment=pilot managed-by=azure-cli \
+    --output none
+fi
 
 if ! az aks show --resource-group "${RESOURCE_GROUP}" --name "${CLUSTER_NAME}" >/dev/null 2>&1; then
   az aks create \
