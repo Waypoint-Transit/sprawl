@@ -25,6 +25,7 @@ done
 subscription_id="$(az account show --query id --output tsv)"
 tenant_id="$(az account show --query tenantId --output tsv)"
 subscription_fragment="${subscription_id%%-*}"
+readonly ACR_NAME="${SPRAWL_ACR_NAME:-sprawl${subscription_fragment}acr}"
 dns_label="${SPRAWL_AZURE_DNS_LABEL:-sprawl-waypoint-${subscription_fragment}}"
 relay_url="wss://${dns_label}.${LOCATION}.cloudapp.azure.com"
 
@@ -38,7 +39,7 @@ if [[ ! "${SPRAWL_OWNER_PUBKEY}" =~ ^[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
-for provider in Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.Storage; do
+for provider in Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.Storage Microsoft.ContainerRegistry; do
   registration_state="$(
     az provider show \
       --namespace "${provider}" \
@@ -76,6 +77,17 @@ if ! az aks show --resource-group "${RESOURCE_GROUP}" --name "${CLUSTER_NAME}" >
     --network-plugin azure \
     --network-plugin-mode overlay \
     --generate-ssh-keys \
+    --tags application=sprawl environment=pilot \
+    --output none
+fi
+
+if ! az acr show --name "${ACR_NAME}" >/dev/null 2>&1; then
+  az acr create \
+    --resource-group "${RESOURCE_GROUP}" \
+    --name "${ACR_NAME}" \
+    --location "${LOCATION}" \
+    --sku Basic \
+    --admin-enabled false \
     --tags application=sprawl environment=pilot \
     --output none
 fi
@@ -195,6 +207,14 @@ aks_id="$(
     --query id \
     --output tsv
 )"
+acr_id="$(az acr show --name "${ACR_NAME}" --query id --output tsv)"
+kubelet_object_id="$(
+  az aks show \
+    --resource-group "${RESOURCE_GROUP}" \
+    --name "${CLUSTER_NAME}" \
+    --query identityProfile.kubeletidentity.objectId \
+    --output tsv
+)"
 role_count="$(
   az role assignment list \
     --assignee "${service_principal_object_id}" \
@@ -211,10 +231,44 @@ if [[ "${role_count}" == "0" ]]; then
     --output none
 fi
 
+acr_push_role_count="$(
+  az role assignment list \
+    --assignee "${service_principal_object_id}" \
+    --scope "${acr_id}" \
+    --query "[?roleDefinitionName=='AcrPush'] | length(@)" \
+    --output tsv
+)"
+if [[ "${acr_push_role_count}" == "0" ]]; then
+  az role assignment create \
+    --assignee-object-id "${service_principal_object_id}" \
+    --assignee-principal-type ServicePrincipal \
+    --role AcrPush \
+    --scope "${acr_id}" \
+    --output none
+fi
+
+acr_pull_role_count="$(
+  az role assignment list \
+    --assignee "${kubelet_object_id}" \
+    --scope "${acr_id}" \
+    --query "[?roleDefinitionName=='AcrPull'] | length(@)" \
+    --output tsv
+)"
+if [[ "${acr_pull_role_count}" == "0" ]]; then
+  az role assignment create \
+    --assignee-object-id "${kubelet_object_id}" \
+    --assignee-principal-type ServicePrincipal \
+    --role AcrPull \
+    --scope "${acr_id}" \
+    --output none
+fi
+
 gh variable set AZURE_CLIENT_ID --repo "${REPOSITORY}" --body "${app_id}"
 gh variable set AZURE_TENANT_ID --repo "${REPOSITORY}" --body "${tenant_id}"
 gh variable set AZURE_SUBSCRIPTION_ID --repo "${REPOSITORY}" --body "${subscription_id}"
-gh variable set GHCR_IMAGE --repo "${REPOSITORY}" --body "ghcr.io/waypoint-transit/sprawl"
+gh variable set SPRAWL_ACR_NAME --repo "${REPOSITORY}" --body "${ACR_NAME}"
+gh variable set SPRAWL_ACR_LOGIN_SERVER --repo "${REPOSITORY}" --body "${ACR_NAME}.azurecr.io"
+gh variable set SPRAWL_IMAGE_REPOSITORY --repo "${REPOSITORY}" --body "${ACR_NAME}.azurecr.io/sprawl/buzz"
 gh variable set SPRAWL_AKS_RESOURCE_GROUP --repo "${REPOSITORY}" --body "${RESOURCE_GROUP}"
 gh variable set SPRAWL_AKS_CLUSTER_NAME --repo "${REPOSITORY}" --body "${CLUSTER_NAME}"
 gh variable set SPRAWL_RELAY_URL --repo "${REPOSITORY}" --body "${relay_url}"

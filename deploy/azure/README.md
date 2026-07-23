@@ -2,8 +2,8 @@
 
 Sprawl's Azure path has two deliberately separate parts:
 
-1. `bootstrap-pilot.sh` creates the AKS cluster, public TLS ingress, and
-   passwordless GitHub-to-Azure identity.
+1. `bootstrap-pilot.sh` creates the AKS cluster, a private Azure Container
+   Registry, public TLS ingress, and passwordless GitHub-to-Azure identity.
 2. GitHub Actions builds an immutable relay image and upgrades the checked-in
    Helm chart after each successful `main` build.
 
@@ -27,7 +27,9 @@ The bootstrap sets these Actions variables:
 - `AZURE_CLIENT_ID`
 - `AZURE_TENANT_ID`
 - `AZURE_SUBSCRIPTION_ID`
-- `GHCR_IMAGE`
+- `SPRAWL_ACR_NAME`
+- `SPRAWL_ACR_LOGIN_SERVER`
+- `SPRAWL_IMAGE_REPOSITORY`
 - `SPRAWL_AKS_RESOURCE_GROUP`
 - `SPRAWL_AKS_CLUSTER_NAME`
 - `SPRAWL_RELAY_URL`
