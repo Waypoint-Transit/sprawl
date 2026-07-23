@@ -55,10 +55,16 @@ executed with PR-write permissions.
 ## Merge gate
 
 The gate fails only when the consolidated structured payload contains at least
-one blocker. A maintainer can apply the `codex-review-override` label when a
-finding is demonstrably irrelevant. The workflow publishes success for the
-current head SHA and immediately removes the label, making the override
-one-shot; a new commit requires another review or override.
+one blocker. A collaborator with `maintain` or `admin` permission can apply the
+`codex-review-override` label after a failed gate when a finding is demonstrably
+irrelevant. The workflow verifies both the actor permission and current failed
+status, publishes success for the current head SHA, and immediately removes the
+label. The override is one-shot; a new commit requires another review or
+override.
+
+Automated review is bounded to 500 changed files and a 2 MiB diff. Larger PRs
+fail closed without invoking the model and require a human review or one-shot
+override.
 
 If branch protection is enabled, require `Codex Merge Safety Gate`, not the
 entire workflow. This lets a valid one-shot override replace a failed status.

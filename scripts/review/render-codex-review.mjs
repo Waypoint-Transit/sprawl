@@ -175,7 +175,9 @@ function renderMarkdown(payload, args) {
       .join("\n")
     : "- No substantive specialist findings.";
   const tests = payload.suggested_tests.length > 0
-    ? payload.suggested_tests.map((test) => `- ${test}`).join("\n")
+    ? payload.suggested_tests
+      .map((test) => `- ${test.length > 800 ? `${test.slice(0, 797)}...` : test}`)
+      .join("\n")
     : "No additional high-value tests suggested.";
 
   const reviewPayload = {

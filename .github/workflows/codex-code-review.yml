@@ -11,8 +11,11 @@ on:
         type: number
 
 concurrency:
-  group: codex-review-${{ github.event.pull_request.number || inputs.pr_number }}
-  cancel-in-progress: true
+  group: >-
+    ${{ github.event.action == 'labeled' &&
+        format('codex-review-label-{0}', github.event.pull_request.number) ||
+        format('codex-review-{0}', github.event.pull_request.number || inputs.pr_number) }}
+  cancel-in-progress: ${{ github.event.action != 'labeled' }}
 
 permissions:
   contents: read
@@ -81,10 +84,17 @@ jobs:
           if [[ "${eligible}" == "true" ]]; then
             marker="<!-- codex-consolidated-review sha:${head_sha} -->"
             reviewed="$(
-              gh api "repos/${REPOSITORY}/issues/${pr_number}/comments?per_page=100" \
-                --jq "[.[] | select((.body // \"\") | contains(\"${marker}\"))] | length"
+              gh api --paginate \
+                "repos/${REPOSITORY}/issues/${pr_number}/comments?per_page=100" \
+                --jq ".[] | select((.body // \"\") | contains(\"${marker}\")) | .id" |
+                wc -l |
+                tr -d ' '
             )"
-            if [[ "${reviewed}" -gt 0 ]]; then
+            terminal_status="$(
+              gh api "repos/${REPOSITORY}/commits/${head_sha}/status" \
+                --jq '[.statuses[] | select(.context == "Codex Merge Safety Gate" and (.state == "success" or .state == "failure"))] | length'
+            )"
+            if [[ "${reviewed}" -gt 0 && "${terminal_status}" -gt 0 ]]; then
               eligible=false
             fi
           fi
@@ -115,6 +125,32 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
+
+          permission="$(
+            gh api "repos/${REPOSITORY}/collaborators/${ACTOR}/permission" \
+              --jq .permission
+          )"
+          if [[ "${permission}" != "admin" && "${permission}" != "maintain" ]]; then
+            gh api "repos/${REPOSITORY}/issues/${PR_NUMBER}/labels/${OVERRIDE_LABEL}" \
+              --method DELETE >/dev/null
+            gh issue comment "${PR_NUMBER}" \
+              --repo "${REPOSITORY}" \
+              --body "Override rejected: @${ACTOR} has \`${permission}\` permission; \`maintain\` or \`admin\` is required."
+            exit 1
+          fi
+
+          current_state="$(
+            gh api "repos/${REPOSITORY}/commits/${HEAD_SHA}/status" \
+              --jq '[.statuses[] | select(.context == "Codex Merge Safety Gate")][0].state // ""'
+          )"
+          if [[ "${current_state}" != "failure" ]]; then
+            gh api "repos/${REPOSITORY}/issues/${PR_NUMBER}/labels/${OVERRIDE_LABEL}" \
+              --method DELETE >/dev/null
+            gh issue comment "${PR_NUMBER}" \
+              --repo "${REPOSITORY}" \
+              --body "Override rejected for \`${HEAD_SHA}\`: the latest Codex Merge Safety Gate is \`${current_state:-missing}\`, not \`failure\`. Wait for the review to finish first."
+            exit 1
+          fi
 
           gh api "repos/${REPOSITORY}/statuses/${HEAD_SHA}" \
             --method POST \
@@ -164,6 +200,18 @@ jobs:
 
           git diff --name-only "${merge_base}" HEAD > review-changed-files.txt
           git diff --find-renames "${merge_base}" HEAD > review-pr.diff
+          file_count="$(wc -l < review-changed-files.txt | tr -d ' ')"
+          diff_bytes="$(wc -c < review-pr.diff | tr -d ' ')"
+          if [[ "${file_count}" -gt 500 || "${diff_bytes}" -gt 2097152 ]]; then
+            gh api "repos/${REPOSITORY}/statuses/${{ needs.context.outputs.head_sha }}" \
+              --method POST \
+              -f state=failure \
+              -f context="Codex Merge Safety Gate" \
+              -f description="PR exceeds automated review limit (${file_count} files, ${diff_bytes} bytes)" \
+              -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "::error::PR exceeds the 500-file or 2 MiB automated-review limit."
+            exit 1
+          fi
           diff_fingerprint="$(
             shasum -a 256 review-changed-files.txt review-pr.diff |
               shasum -a 256 |
@@ -320,9 +368,9 @@ jobs:
                     }
                   }
                 },
-                "blockers": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
-                "fast_follows": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
-                "nit_follow_ups": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+                "blockers": {"type": "array", "items": {"$ref": "#/$defs/blocker_finding"}},
+                "fast_follows": {"type": "array", "items": {"$ref": "#/$defs/fast_follow_finding"}},
+                "nit_follow_ups": {"type": "array", "items": {"$ref": "#/$defs/nit_finding"}},
                 "suggested_tests": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
                 "merge_safety_score": {"type": "integer", "minimum": 1, "maximum": 5},
                 "score_reason": {"type": "string"},
@@ -342,7 +390,7 @@ jobs:
                 }
               },
               "$defs": {
-                "finding": {
+                "blocker_finding": {
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
@@ -362,9 +410,53 @@ jobs:
                     "user_impact": {"type": "string"},
                     "verdict": {
                       "type": "string",
-                      "enum": ["blocker", "needs human review", "fast follow", "nit/follow-up"]
+                      "enum": ["blocker", "needs human review"]
                     },
-                    "complexity": {"type": ["string", "null"], "enum": ["simple", "not simple", null]}
+                    "complexity": {"type": "string", "enum": ["simple", "not simple"]}
+                  }
+                },
+                "fast_follow_finding": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "title",
+                    "location",
+                    "summary",
+                    "guidance",
+                    "user_impact",
+                    "verdict",
+                    "complexity"
+                  ],
+                  "properties": {
+                    "title": {"type": "string"},
+                    "location": {"type": ["string", "null"]},
+                    "summary": {"type": "string"},
+                    "guidance": {"type": "string"},
+                    "user_impact": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["fast follow"]},
+                    "complexity": {"type": "string", "enum": ["simple", "not simple"]}
+                  }
+                },
+                "nit_finding": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "title",
+                    "location",
+                    "summary",
+                    "guidance",
+                    "user_impact",
+                    "verdict",
+                    "complexity"
+                  ],
+                  "properties": {
+                    "title": {"type": "string"},
+                    "location": {"type": ["string", "null"]},
+                    "summary": {"type": "string"},
+                    "guidance": {"type": "string"},
+                    "user_impact": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["nit/follow-up"]},
+                    "complexity": {"type": "null"}
                   }
                 }
               }
@@ -399,6 +491,7 @@ jobs:
             - Locations and inline comments must point to changed lines.
             - Keep suggested tests non-blocking unless they expose a likely active
               high-risk regression.
+            - Keep each suggested test under 800 characters.
             - Score 1-2 when blockers remain, 3 for material caution without a
               blocker, 4 for minor caveats, and 5 when no meaningful issue remains.
             - system_context_mermaid contains Mermaid source without code fences.
