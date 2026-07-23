@@ -6,7 +6,7 @@ set -euo pipefail
 # README.md before treating this environment as production.
 
 readonly REPOSITORY="${SPRAWL_GITHUB_REPOSITORY:-Waypoint-Transit/sprawl}"
-readonly LOCATION="${SPRAWL_AZURE_LOCATION:-westus2}"
+readonly LOCATION="${SPRAWL_AZURE_LOCATION:-eastus2}"
 readonly RESOURCE_GROUP="${SPRAWL_AZURE_RESOURCE_GROUP:-sprawl-pilot-rg}"
 readonly CLUSTER_NAME="${SPRAWL_AKS_CLUSTER_NAME:-sprawl-pilot-aks}"
 readonly NODE_SIZE="${SPRAWL_AKS_NODE_SIZE:-Standard_D2as_v5}"

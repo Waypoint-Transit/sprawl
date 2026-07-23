@@ -43,7 +43,7 @@ export SPRAWL_OWNER_PUBKEY="<64-character-lowercase-hex-public-key>"
 ./deploy/azure/bootstrap-pilot.sh
 ```
 
-The default cluster is `sprawl-pilot-aks` in `westus2`, with one
+The default cluster is `sprawl-pilot-aks` in `eastus2`, with one
 `Standard_D2as_v5` node and AKS's free control-plane tier. Override any default
 with the `SPRAWL_*` variables declared at the top of the script.
 
